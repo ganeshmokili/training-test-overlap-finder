@@ -1,44 +1,53 @@
 # Training–Test Overlap Finder
 
-Review question pairs that may have leaked from a training bank into a test bank. The Python tool loads CSVs or numbered questions from text PDFs, combines word overlap with a local sentence encoder, and writes an interactive HTML review. The original banks are read-only inputs.
+| Training question | Test question |
+| --- | --- |
+| Convert a length of 15 **cm** to metres. | Convert a length of 15 **km** to metres. |
 
-## Try it
+The two questions have a cosine similarity of **0.90**. Their answers differ by a factor of 100,000. This is why the script puts likely matches in a review page and leaves the decision to the reviewer.
 
-Use Python 3.12 in a virtual environment. The bundled examples include a three-question PDF with a question split across two pages.
+## Compare two question banks
+
+For a first pass, use Python 3.12 and the two CSV files in [examples](examples). Word matching runs with the standard library alone.
+
+```sh
+python overlap.py examples/train.csv examples/test.csv --mode lexical
+```
+
+Open `review.html` in a browser. Each pair shows the original wording, highlighted edits and the two source records. Mark a pair **Duplicate**, **Distinct** or **Needs context**. Filter by decision to find the remaining work. **Export decisions** saves every pair to `decisions.json`, including any hidden by the filter. Save before closing the page.
+
+### Find paraphrases
+
+Install the dependencies in a virtual environment and download the [MiniLM encoder](https://huggingface.co/Xenova/all-MiniLM-L6-v2/tree/751bff37182d3f1213fa05d7196b954e230abad9) once.
 
 ```sh
 python -m pip install -r requirements.txt
 python model.py
-python overlap.py examples/train.csv examples/test.csv --out review.html
-python overlap.py examples/train.csv examples/split-question.pdf --out pdf-review.html
-python benchmark.py
-python -m unittest -v
+python overlap.py examples/train.csv examples/test.csv --mode semantic
 ```
 
-Open the HTML in a browser. Each candidate shows the two texts, highlighted edits, page or record references, scores and warnings. Choose a decision for each pair and export the JSON before closing the page. For a quick offline pass without model files, supply `--mode lexical`.
+The encoder runs locally. Only `model.py` downloads the model files. The default mode, `hybrid`, keeps a pair if either word overlap reaches 0.62 or cosine similarity reaches 0.75.
 
-For your own CSV, use a unique `id` and a nonempty `question` column in each bank. For PDFs, use selectable text and numbered questions such as `1. Question`. Use the page references to inspect uncertain boundaries. Image-only pages need OCR before import.
+### Read a PDF
 
-## Measured results
+```sh
+python overlap.py examples/train.csv examples/split-question.pdf --out pdf-review.html
+```
 
-The authored example contains 12 training questions and 20 test questions, giving 240 possible pairs. Ten pairs are labeled duplicates and six deliberately similar pairs have different answers. All other cross-bank pairs are labeled distinct. The figures below measure candidate generation before human review.
+In [the sample PDF](examples/split-question.pdf), the question about minutes starts on one page and ends on the next. The review shows both page numbers and flags the boundary. Check the source if a page has multiple columns or unusual numbering.
+
+For your own files, use a CSV with unique `id` values and a `question` column, or a text PDF with numbered questions such as `1. What is ...?`. Scans need OCR first. Each question in one bank is compared with every question in the other, so start with small banks.
+
+## Which matches were worth reviewing?
+
+`python benchmark.py` compares 12 training questions with 20 test questions. Of the 240 possible pairs, [ten are marked as duplicates](benchmark.py). Six others deliberately change the answer while keeping much of the wording.
 
 | Method | Duplicates found | False alerts | Pairs to review |
 | --- | ---: | ---: | ---: |
-| Word overlap | 2 / 10 | 8 | 10 |
-| MiniLM embeddings | 8 / 10 | 4 | 12 |
-| Either method | 8 / 10 | 8 | 16 |
+| Word overlap | 2 of 10 | 8 | 10 |
+| MiniLM | 8 of 10 | 4 | 12 |
+| Either method | 8 of 10 | 8 | 16 |
 
-On this small fixture, embeddings alone found the same eight duplicates with four fewer false alerts. Both semantic modes missed the paraphrases about solubility and returning website visitors. Thresholds are fixed at 0.62 word overlap and 0.75 cosine similarity. Evaluate a separate, representative bank before relying on either threshold.
+MiniLM alone gave the shortest list that still caught eight duplicates. Adding word matches meant checking four extra pairs without finding another duplicate. Both methods missed the paraphrases about solubility and returning website visitors. The thresholds are starting points for this small example.
 
-## Three failure modes
-
-1. **A changed word reverses the answer.** The tool highlights word-level edits and flags changed negations, digit sequences and common units. A reviewer decides whether each candidate is a duplicate. Every deliberate near-miss was surfaced by the combined method, making human review important.
-2. **A paraphrase shares few words.** A pinned, quantized MiniLM sentence encoder runs locally using ONNX Runtime. The benchmark reports misses and false alerts for word, embedding and combined matching separately.
-3. **PDF structure looks like content.** Repeated page-edge headers and page numbers are filtered. Cross-page continuations retain their page range and receive a boundary warning. A real, two-page fixture exercises extraction in the test suite. Multi-column pages and unusual numbering may still require manual cleanup.
-
-The pairwise search is designed for small banks. Scores are similarity measures. The HTML and exported decisions work offline after the initial model download.
-
-## Model and reproducibility
-
-`model.py` downloads the tokenizer and quantized ONNX weights at a fixed revision on first setup. Question texts remain on the machine. GitHub Actions runs the tests and the demonstration benchmark on pushes and pull requests. [MiniLM ONNX model](https://huggingface.co/Xenova/all-MiniLM-L6-v2/tree/751bff37182d3f1213fa05d7196b954e230abad9)
+Run `python -m unittest -v` to check parsing, score ordering, change warnings and the review page without downloading the encoder.

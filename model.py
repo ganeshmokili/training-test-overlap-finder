@@ -1,6 +1,8 @@
-"""Explicit, pinned download and local CPU inference for a MiniLM encoder."""
+"""Download MiniLM once and encode questions on the CPU."""
+
 import argparse
 from pathlib import Path
+from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
@@ -16,12 +18,11 @@ def download(folder):
         if dest.is_file():
             continue
         url = f"https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/{REVISION}/{remote}"
-        with NamedTemporaryFile(dir=folder, delete=False) as tmp:
-            path = Path(tmp.name)
+        tmp = NamedTemporaryFile(dir=folder, delete=False)
+        path = Path(tmp.name)
         try:
-            with urlopen(url, timeout=120) as stream, path.open("wb") as output:
-                while chunk := stream.read(1024 * 1024):
-                    output.write(chunk)
+            with tmp, urlopen(url, timeout=120) as stream:
+                copyfileobj(stream, tmp)
             path.replace(dest)
         finally:
             path.unlink(missing_ok=True)
@@ -34,21 +35,25 @@ def encode(texts, folder):
 
     if not all((folder / name).is_file() for name in FILES):
         raise ValueError("Run python model.py first, or choose --mode lexical.")
-    tok = Tokenizer.from_file(str(folder / "tokenizer.json"))
-    tok.enable_truncation(256)
-    tok.enable_padding(pad_token="[PAD]", pad_id=0)
+    tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    tokenizer.enable_truncation(256)
+    tokenizer.enable_padding(pad_token="[PAD]", pad_id=0)
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 2
-    session = ort.InferenceSession(str(folder / "model.onnx"), opts, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(
+        str(folder / "model.onnx"), opts, providers=["CPUExecutionProvider"]
+    )
     vectors = []
     for start in range(0, len(texts), 32):
-        batch = tok.encode_batch(texts[start:start + 32])
+        batch = tokenizer.encode_batch(texts[start:start + 32])
         ids = np.asarray([x.ids for x in batch], dtype=np.int64)
         mask = np.asarray([x.attention_mask for x in batch], dtype=np.int64)
         values = {"input_ids": ids, "attention_mask": mask, "token_type_ids": np.zeros_like(ids)}
         hidden = session.run(None, {x.name: values[x.name] for x in session.get_inputs()})[0]
+        # Ignore padding when averaging, then normalise so a dot product gives cosine similarity.
         pooled = (hidden * mask[:, :, None]).sum(1) / mask.sum(1, keepdims=True)
-        vectors.extend(pooled / np.maximum(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12))
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        vectors.extend(pooled / np.maximum(norms, 1e-12))
     return np.asarray(vectors)
 
 

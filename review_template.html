@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Question overlap review</title>
+  <style>
+    :root {
+      --ink: #142e38;
+      --muted: #51646b;
+      --line: #ccd7da;
+      --accent: #00685b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 auto;
+      max-width: 980px;
+      padding: 36px 24px 64px;
+      background: #f3f6f6;
+      color: var(--ink);
+      font: 16px/1.45 system-ui, sans-serif;
+    }
+    h1 { font-size: clamp(1.65rem, 4vw, 2.25rem); letter-spacing: -.035em; margin: 0; }
+    h2 { margin: 0; font-size: .875rem; color: var(--muted); }
+    code { margin-left: .35rem; color: var(--accent); font-size: .95rem; }
+    body > p { margin: .4rem 0 1.3rem; color: var(--muted); }
+    .toolbar, header, footer, label {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: .875rem;
+    }
+    .toolbar {
+      position: sticky;
+      top: 0;
+      padding: 14px 0;
+      border-block: 1px solid var(--line);
+      background: #f3f6f6;
+    }
+    output { margin-right: auto; font-weight: 650; font-variant-numeric: tabular-nums; }
+    button, select {
+      padding: 8px 12px;
+      border: 1px solid #9db2b5;
+      border-radius: 5px;
+      color: var(--ink);
+      background: white;
+      font: inherit;
+      cursor: pointer;
+    }
+    button { background: var(--accent); color: white; border-color: var(--accent); font-weight: 600; }
+    button:disabled { cursor: default; opacity: .55; }
+    button:focus-visible, select:focus-visible { outline: 3px solid #3c7ebc; outline-offset: 2px; }
+    article {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 18px 22px;
+      margin-top: 20px;
+      overflow-wrap: anywhere;
+      scroll-margin-top: 96px;
+    }
+    header { color: var(--accent); }
+    .warning { color: #8d4500; font-weight: 550; }
+    .questions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0 18px; }
+    section { display: flex; flex-direction: column; padding-right: 18px; }
+    section + section { padding: 0 0 0 20px; border-left: 1px solid var(--line); }
+    section p { margin: 6px 0 14px; font-size: 1.06rem; }
+    small { font-size: .83rem; color: var(--muted); margin-top: auto; }
+    mark { background: #ffeaac; color: inherit; border-radius: 2px; }
+    footer { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; }
+    footer small { margin: 0; font-variant-numeric: tabular-nums; }
+    #empty { padding: 24px 0; }
+    @media (max-width: 640px) {
+      body { padding: 24px 14px; }
+      article { padding: 14px; }
+      .toolbar { position: static; }
+      .questions { display: block; }
+      section + section { padding: 16px 0 0; border: 0; }
+      output { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Question overlap review</h1>
+  <p>Highlights show wording changes. Check whether the answer changes too.</p>
+  <div class="toolbar">
+    <output id="progress">0 of $count reviewed</output>
+    <label>Show
+      <select id="filter">
+        <option>All pairs</option>
+        <option>Unreviewed</option>
+        <option>Duplicate</option>
+        <option>Distinct</option>
+        <option>Needs context</option>
+      </select>
+    </label>
+    <button type="button" id="save">Export decisions</button>
+  </div>
+  <p id="empty" hidden></p>
+  <main>$pairs</main>
+  <p>Export your decisions before closing this page. The JSON file includes every pair, even when a filter is active.</p>
+  <script>
+    const pairs = Array.from(document.querySelectorAll('article'));
+    const filter = document.getElementById('filter');
+    const progress = document.getElementById('progress');
+    const empty = document.getElementById('empty');
+    const save = document.getElementById('save');
+
+    function refresh() {
+      let reviewed = 0;
+      let visible = 0;
+      for (const pair of pairs) {
+        const value = pair.querySelector('select').value;
+        if (value !== 'Unreviewed') reviewed++;
+        pair.hidden = filter.value !== 'All pairs' && filter.value !== value;
+        if (!pair.hidden) visible++;
+      }
+      progress.textContent = reviewed + ' of ' + pairs.length + ' reviewed';
+      empty.hidden = visible > 0;
+      empty.textContent = pairs.length ? 'No pairs match this filter.' : 'No pairs reached the matching thresholds.';
+      save.disabled = pairs.length === 0;
+      filter.disabled = pairs.length === 0;
+    }
+
+    function exportDecisions() {
+      const records = pairs.map(pair => ({
+        train: pair.dataset.train,
+        test: pair.dataset.test,
+        decision: pair.querySelector('select').value
+      }));
+      const file = new Blob([JSON.stringify(records, null, 2)], {type: 'application/json'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = 'decisions.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+
+    document.addEventListener('change', refresh);
+    save.addEventListener('click', exportDecisions);
+    refresh();
+  </script>
+</body>
+</html>

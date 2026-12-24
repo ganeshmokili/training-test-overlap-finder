@@ -1,9 +1,13 @@
-"""Read question banks while retaining stable IDs and source page ranges."""
+"""Read question banks and keep a reference to each record or page range."""
+
 import csv
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-import re
+
+QUESTION = re.compile(r"^(?:Q(?:uestion)?\s*)?(\d{1,4})[.):]\s+(.+)", re.I)
+PAGE = re.compile(r"(?:page\s+)?\d+(?:\s*(?:of|/)\s*\d+)?", re.I)
 
 
 @dataclass(frozen=True)
@@ -14,55 +18,93 @@ class Question:
     uncertain: bool = False
 
 
-NUMBER = re.compile(r"^(?:Q(?:uestion)?\s*)?(\d{1,4})[.):]\s+(.*)", re.I)
+def content_lines(pages):
+    """Skip repeated page furniture without dropping numbered questions."""
+    lines = [[line.strip() for line in page.splitlines() if line.strip()] for page in pages]
+    edges = Counter()
+    for page in lines:
+        # A one-line page counts once, even though its first and last lines coincide.
+        edges.update({s.casefold() for s in page[:1] + page[-1:]})
+
+    for number, page in enumerate(lines, 1):
+        for i, line in enumerate(page):
+            at_edge = i == 0 or i == len(page) - 1
+            if at_edge and PAGE.fullmatch(line):
+                continue
+            if at_edge and edges[line.casefold()] >= 2 and not QUESTION.match(line):
+                continue
+            yield number, line
 
 
 def parse_pages(pages, filename):
-    lines = [[line.strip() for line in page.splitlines() if line.strip()] for page in pages]
-    def edge_key(line):
-        return re.sub(r"\b\d+\b", "#", line.lower())
-    edges = Counter(key for page in lines for key in
-                    {edge_key(s) for s in page[:1]+page[-1:] if not NUMBER.match(s)})
-    records = []
-    current = None
-    for page_no, page in enumerate(lines, 1):
-        for index, line in enumerate(page):
-            if re.fullmatch(r"(?:page\s+)?\d+(?:\s*(?:of|/)\s*\d+)?", line, re.I):
-                continue
-            if index in {0, len(page)-1} and edges[edge_key(line)] >= 2 and not NUMBER.match(line):
-                continue
-            match = NUMBER.match(line)
-            if match or current is None:
-                current = {"id": match[1] if match else f"fragment-{page_no}-{index+1}",
-                           "pieces": [], "start": page_no, "end": page_no, "uncertain": not match}
-                records.append(current)
-            elif page_no != current["end"]:
-                current["uncertain"] = True
-            if not match and current["pieces"] and current["pieces"][-1].endswith("?"):
-                current["uncertain"] = True
-            current["pieces"].append(match[2] if match else line)
-            current["end"] = page_no
-    return [Question(f"{i+1}:{r['id']}", " ".join(r["pieces"]),
-                     f"{filename}, pp. {r['start']}-{r['end']}", r["uncertain"]) for i, r in enumerate(records)]
+    rows = []
+    pieces = []
+
+    def finish_question():
+        span = f"p. {start}" if start == end else f"pp. {start}-{end}"
+        rows.append(Question(
+            id=f"{len(rows) + 1}:{label}",
+            text=" ".join(pieces),
+            source=f"{filename}, {span}",
+            uncertain=uncertain,
+        ))
+
+    for page, line in content_lines(pages):
+        match = QUESTION.match(line)
+        if match or not pieces:
+            if pieces:
+                finish_question()
+            start = page
+            label = match[1] if match else f"fragment-{page}"
+            pieces = [match[2] if match else line]
+            uncertain = match is None
+        else:
+            if page != end or pieces[-1].endswith("?"):
+                uncertain = True
+            pieces.append(line)
+        end = page
+    if pieces:
+        finish_question()
+    return rows
+
+
+def read_csv(path):
+    rows = []
+    seen = set()
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        header = reader.fieldnames or []
+        if header.count("id") != 1 or header.count("question") != 1:
+            raise ValueError(f"{path.name} needs one id and one question column.")
+        for index, row in enumerate(reader, 1):
+            source = f"{path.name}, record {index}"
+            if None in row:
+                raise ValueError(f"{source} has extra fields. Quote questions containing commas.")
+            key = (row["id"] or "").strip()
+            text = (row["question"] or "").strip()
+            if not key or not text:
+                raise ValueError(f"{source} needs both an ID and a question.")
+            if key in seen:
+                raise ValueError(f"{source} repeats ID {key!r}.")
+            seen.add(key)
+            rows.append(Question(key, text, source))
+    return rows
 
 
 def load(path):
     path = Path(path)
     if path.suffix.lower() == ".pdf":
         from pypdf import PdfReader
-        pages = [p.extract_text() or "" for p in PdfReader(path).pages]
-        if not pages or any(not page.strip() for page in pages):
-            raise ValueError(f"{path.name} has an empty or image-only page. Supply a text PDF or CSV.")
+
+        pages = [page.extract_text() or "" for page in PdfReader(path).pages]
+        for n, text in enumerate(pages, 1):
+            if not text.strip():
+                raise ValueError(f"{path.name}, page {n} has no text. Check for a scan or blank page.")
         rows = parse_pages(pages, path.name)
     elif path.suffix.lower() == ".csv":
-        with path.open(encoding="utf-8-sig", newline="") as stream:
-            reader = csv.DictReader(stream)
-            if not {"id", "question"} <= set(reader.fieldnames or []):
-                raise ValueError("CSV requires id and question columns")
-            rows = [Question(r["id"].strip(), r["question"].strip(), f"{path.name}, record {i}")
-                    for i, r in enumerate(reader, 1)]
+        rows = read_csv(path)
     else:
         raise ValueError("Use a PDF or CSV input.")
-    if not rows or any(not r.id or not r.text for r in rows) or len({r.id for r in rows}) != len(rows):
-        raise ValueError("Each bank needs nonempty questions and unique, nonempty IDs.")
+    if not rows:
+        raise ValueError(f"No questions found in {path.name}.")
     return rows

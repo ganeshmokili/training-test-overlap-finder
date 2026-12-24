@@ -1,31 +1,52 @@
-"""Score candidate generation against the authored demonstration pairs."""
+"""Compare three matching rules against the labelled pairs in examples/."""
+
 import argparse
-from pathlib import Path
 import json
+from pathlib import Path
+
 from banks import load
 from model import DEFAULT_DIR
-from overlap import candidates
+from overlap import COSINE_THRESHOLD, WORD_THRESHOLD, candidates
 
-ROOT = Path(__file__).resolve().parent
-# Each of the first ten test items asks the same question as its numbered training item.
-# All other cross-bank pairs are distinct, including the six near-identical distractors.
+EXAMPLES = Path(__file__).resolve().parent / "examples"
+# e01 to e10 are paraphrases or copies of t01 to t10, respectively.
 GOLD = {(f"t{i:02}", f"e{i:02}") for i in range(1, 11)}
-TRAPS = {("t02", "e11"), ("t04", "e12"), ("t01", "e13"),
-         ("t09", "e14"), ("t11", "e15"), ("t12", "e16")}
+# Each pair below looks similar but requires a different answer.
+TRAPS = {
+    ("t02", "e11"),  # dissolve / not dissolve
+    ("t04", "e12"),  # cm / km
+    ("t01", "e13"),  # two / three hours
+    ("t09", "e14"),  # freezing / boiling
+    ("t11", "e15"),  # hexagon / pentagon
+    ("t12", "e16"),  # median / mean
+}
 
 
 def measure(hits):
-    pairs = {(h["train"], h["test"]) for h in hits}
-    return {"duplicates_found": len(pairs & GOLD), "duplicates_total": len(GOLD),
-            "false_alerts": len(pairs - GOLD), "candidates": len(pairs),
-            "hard_negatives_flagged_for_review": len(pairs & TRAPS),
-            "missed_pairs": sorted(GOLD - pairs)}
+    pairs = {(hit["train"], hit["test"]) for hit in hits}
+    return {
+        "duplicates_found": len(pairs & GOLD),
+        "duplicates_total": len(GOLD),
+        "false_alerts": len(pairs - GOLD),
+        "candidates": len(pairs),
+        "hard_negatives_flagged_for_review": len(pairs & TRAPS),
+        "missed_pairs": sorted(GOLD - pairs),
+    }
+
+
+def benchmark(folder):
+    train = load(EXAMPLES / "train.csv")
+    test = load(EXAMPLES / "test.csv")
+    # Hybrid is the union of the other two sets. Encode the questions once.
+    hits = candidates(train, test, "hybrid", folder)
+    return {
+        "lexical": measure(hit for hit in hits if hit["lexical"] >= WORD_THRESHOLD),
+        "semantic": measure(hit for hit in hits if hit["semantic"] >= COSINE_THRESHOLD),
+        "hybrid": measure(hits),
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_DIR)
-    args = parser.parse_args()
-    train, test = [load(ROOT / "examples" / f"{s}.csv") for s in ("train", "test")]
-    print(json.dumps({m: measure(candidates(train, test, m, args.model_dir))
-                      for m in ("lexical", "semantic", "hybrid")}, indent=2))
+    print(json.dumps(benchmark(parser.parse_args().model_dir), indent=2))
